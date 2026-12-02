@@ -4,3 +4,4 @@ __pycache__/
 .env.local
 results/*/transcripts/
 results/smoke/
+results/*.log

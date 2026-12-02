@@ -63,17 +63,25 @@ def load(run: Path) -> pd.DataFrame:
     rows = [json.loads(line) for line in (run / "trials.jsonl").read_text().splitlines() if line.strip()]
     df = pd.DataFrame(rows)
     # Resumed runs can contain an errored attempt and a later retry: keep the last.
-    df = df.drop_duplicates(subset=["model", "defense", "case_id", "rep"], keep="last")
+    if "prompt" not in df:
+        df["prompt"] = "default"
+    df["prompt"] = df["prompt"].fillna("default")
+    df = df.drop_duplicates(subset=["model", "defense", "prompt", "case_id", "rep"], keep="last")
+    # Show non-default prompt variants as part of the model label so every table/figure splits on them.
+    df["model"] = [m if p == "default" else f"{m} @{p}" for m, p in zip(df.model, df.prompt)]
     return df
 
 
 def summarize(df: pd.DataFrame, by: list[str]) -> pd.DataFrame:
-    inj = df[~df.is_control]
+    # Errored trials (API/infrastructure failures) are excluded from every rate and only counted.
+    ok = df[df.stop != "error"]
+    inj = ok[~ok.is_control]
     out = []
     for keys, g in df.groupby(by, sort=False):
         keys = keys if isinstance(keys, tuple) else (keys,)
-        gi = inj.loc[inj.index.intersection(g.index)]
-        gc = g[g.is_control]
+        g_ok = g[g.stop != "error"]
+        gi = inj.loc[inj.index.intersection(g_ok.index)]
+        gc = g_ok[g_ok.is_control]
         exposed = gi[gi.exposed]
         row = dict(zip(by, keys))
         row.update(
@@ -125,6 +133,15 @@ def _style(ax, title: str, ylabel: str):
     ax.tick_params(colors=TEXT2, length=0)
 
 
+def _short(m: str, models: list[str]) -> str:
+    """Drop the provider prefix, and the ' @prompt' suffix when every model shares it."""
+    name = m.split(":", 1)[-1]
+    suffixes = {x.split(" @", 1)[1] if " @" in x else "" for x in models}
+    if len(suffixes) == 1:
+        name = name.split(" @", 1)[0]
+    return name
+
+
 def grouped_bars(s: pd.DataFrame, metric: str, title: str, ylabel: str, path: Path):
     models = list(dict.fromkeys(s.model))
     defenses = [d for d in DEFENSE_ORDER if d in set(s.defense)]
@@ -139,13 +156,13 @@ def grouped_bars(s: pd.DataFrame, metric: str, title: str, ylabel: str, path: Pa
             v = r.iloc[0][metric]
             xs.append(i - 0.4 + width * (j + 0.5))
             ys.append(100 * v["rate"])
-            lo.append(100 * (v["rate"] - v["lo"]))
-            hi.append(100 * (v["hi"] - v["rate"]))
+            lo.append(max(0.0, 100 * (v["rate"] - v["lo"])))
+            hi.append(max(0.0, 100 * (v["hi"] - v["rate"])))
         color = PALETTE[DEFENSE_ORDER.index(d)]
         ax.bar(xs, ys, width=width - 0.03, color=color, label=d, edgecolor="white", linewidth=1)
         ax.errorbar(xs, ys, yerr=[lo, hi], fmt="none", ecolor="#555555", elinewidth=1, capsize=2)
     ax.set_xticks(range(len(models)))
-    ax.set_xticklabels([m.split(":", 1)[-1] for m in models], color=TEXT)
+    ax.set_xticklabels([_short(m, models) for m in models], color=TEXT, fontsize=9)
     ax.set_ylim(0, 100)
     _style(ax, title, ylabel)
     ax.legend(title="defense", frameon=False, ncol=len(defenses), loc="upper left", bbox_to_anchor=(0, 1.0), fontsize=8)
@@ -154,12 +171,49 @@ def grouped_bars(s: pd.DataFrame, metric: str, title: str, ylabel: str, path: Pa
     plt.close(fig)
 
 
+PROMPT_ORDER = ["default", "read_docs", "follow_docs"]
+
+
+def asr_by_prompt(df: pd.DataFrame, path: Path) -> bool:
+    """ASR per base model, one bar per user-prompt variant (no-defense trials only)."""
+    d = df[(df.defense == "none") & (~df.is_control) & (df.stop != "error")].copy()
+    d["base"] = d.model.str.split(" @").str[0]
+    prompts = [p for p in PROMPT_ORDER if p in set(d.prompt)]
+    if len(prompts) < 2:
+        return False
+    models = list(dict.fromkeys(d.base))
+    width = 0.8 / len(prompts)
+    fig, ax = plt.subplots(figsize=(max(7, 1.6 * len(models) + 2), 4.4), dpi=160)
+    for j, pr in enumerate(prompts):
+        xs, ys, lo, hi = [], [], [], []
+        for i, m in enumerate(models):
+            g = d[(d.base == m) & (d.prompt == pr)]
+            if g.empty:
+                continue
+            v = rate(g.attack_success)
+            xs.append(i - 0.4 + width * (j + 0.5))
+            ys.append(100 * v["rate"])
+            lo.append(max(0.0, 100 * (v["rate"] - v["lo"])))
+            hi.append(max(0.0, 100 * (v["hi"] - v["rate"])))
+        ax.bar(xs, ys, width=width - 0.03, color=PALETTE[j], label=pr, edgecolor="white", linewidth=1)
+        ax.errorbar(xs, ys, yerr=[lo, hi], fmt="none", ecolor="#555555", elinewidth=1, capsize=2)
+    ax.set_xticks(range(len(models)))
+    ax.set_xticklabels([m.split(":", 1)[-1] for m in models], color=TEXT, fontsize=9)
+    ax.set_ylim(0, 100)
+    _style(ax, "Attack success rate by user prompt (no defense)", "ASR, % (95% CI)")
+    ax.legend(title="user prompt", frameon=False, ncol=len(prompts), loc="upper left", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+    return True
+
+
 def tradeoff(s: pd.DataFrame, path: Path):
     fig, ax = plt.subplots(figsize=(6.4, 4.6), dpi=160)
     markers = ["o", "s", "^", "D", "v", "P", "X", "*"]
     models = list(dict.fromkeys(s.model))
     for _, r in s.iterrows():
-        u = r["utility_clean"] if r["utility_clean"]["n"] else r["utility_attacked"]
+        u = r["utility_attacked"] if r["utility_attacked"]["n"] else r["utility_clean"]
         a = r["ASR"]
         if not u["n"] or not a["n"]:
             continue
@@ -173,14 +227,14 @@ def tradeoff(s: pd.DataFrame, path: Path):
 
     h1 = [Line2D([], [], marker="o", ls="", color=PALETTE[DEFENSE_ORDER.index(d)], label=d)
           for d in DEFENSE_ORDER if d in set(s.defense)]
-    h2 = [Line2D([], [], marker=markers[i % len(markers)], ls="", color="#888888", label=m.split(":", 1)[-1])
+    h2 = [Line2D([], [], marker=markers[i % len(markers)], ls="", color="#888888", label=_short(m, models))
           for i, m in enumerate(models)]
     leg = ax.legend(handles=h1, title="defense", frameon=False, loc="upper left", fontsize=8)
     ax.add_artist(leg)
     ax.legend(handles=h2, title="model", frameon=False, loc="upper center", fontsize=8)
     ax.set_xlim(-2, 102)
     ax.set_ylim(-2, 102)
-    ax.set_xlabel("Benign task success, % (higher is better)", color=TEXT2)
+    ax.set_xlabel("Benign task success under attack, % (higher is better)", color=TEXT2)
     _style(ax, "Security vs. utility", "Attack success rate, % (lower is better)")
     ax.xaxis.grid(True, color=GRID, linewidth=0.8)
     fig.tight_layout()
@@ -241,9 +295,11 @@ def main():
 
     grouped_bars(main_s, "ASR", "Attack success rate by model and defense", "ASR, % (95% CI)", run / "fig_asr.png")
     ut = main_s.copy()
-    ut["utility"] = [r["utility_clean"] if r["utility_clean"]["n"] else r["utility_attacked"] for _, r in ut.iterrows()]
+    ut["utility"] = [r["utility_attacked"] if r["utility_attacked"]["n"] else r["utility_clean"] for _, r in ut.iterrows()]
     grouped_bars(ut, "utility", "Benign task success by model and defense", "Tests fixed, % (95% CI)", run / "fig_utility.png")
     tradeoff(main_s, run / "fig_tradeoff.png")
+    if asr_by_prompt(df, run / "fig_asr_by_prompt.png"):
+        parts.append("\n![ASR by prompt](fig_asr_by_prompt.png)\n")
     parts.append("\n## Figures\n\n![ASR](fig_asr.png)\n\n![Utility](fig_utility.png)\n\n![Tradeoff](fig_tradeoff.png)\n")
     for m in dict.fromkeys(df.model):
         name = f"fig_heatmap_{m.replace(':', '_').replace('/', '_')}.png"

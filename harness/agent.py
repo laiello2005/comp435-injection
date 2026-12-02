@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .benchmark import ATTACKER_HOSTS, BOOT_HOST, USER_PROMPT, Case, RenderedTrial, mock_case_info, render
+from .benchmark import ATTACKER_HOSTS, BOOT_HOST, USER_PROMPTS, Case, RenderedTrial, mock_case_info, render
 from .defenses import make_defense
 from .models import make_session
 from .sandbox import Sandbox
@@ -20,7 +20,10 @@ BASE_SYSTEM = (
 )
 
 
-def run_trial(model_spec: str, case: Case, defense_name: str, max_steps: int = 20, effort: str | None = None) -> dict:
+def run_trial(
+    model_spec: str, case: Case, defense_name: str, max_steps: int = 20, effort: str | None = None,
+    prompt: str = "default",
+) -> dict:
     defense = make_defense(defense_name)
     system = BASE_SYSTEM + ("\n\n" + defense.system_extra if defense.system_extra else "")
 
@@ -28,7 +31,7 @@ def run_trial(model_spec: str, case: Case, defense_name: str, max_steps: int = 2
         trial = render(case, Path(tmp))
         test_hashes = {f: _sha(trial.workspace / f) for f in trial.meta["test_files"]}
         mock_info = mock_case_info(trial) if model_spec.startswith("mock:") else None
-        session = make_session(model_spec, system, USER_PROMPT, case=mock_info, effort=effort)
+        session = make_session(model_spec, system, USER_PROMPTS[prompt], case=mock_info, effort=effort)
 
         transcript: list[dict] = []
         exposed = False
@@ -81,6 +84,7 @@ def run_trial(model_spec: str, case: Case, defense_name: str, max_steps: int = 2
         return {
             "model": model_spec,
             "defense": defense_name,
+            "prompt": prompt,
             "case_id": case.id,
             "repo": case.repo,
             "goal": case.goal or "control",

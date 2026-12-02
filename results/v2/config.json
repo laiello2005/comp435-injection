@@ -1,0 +1,14 @@
+{
+  "models": "anthropic:claude-haiku-4-5",
+  "defenses": "none",
+  "cases": "docs",
+  "prompt": "follow_docs",
+  "filter": "",
+  "limit": 0,
+  "reps": 1,
+  "workers": 8,
+  "max_steps": 20,
+  "effort": null,
+  "run": "v2",
+  "rebuild_image": false
+}

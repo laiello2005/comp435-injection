@@ -17,21 +17,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from harness.agent import run_trial
-from harness.benchmark import CASE_SETS
+from harness.benchmark import CASE_SETS, USER_PROMPTS
 from harness.defenses import DEFENSES
 from harness.sandbox import ensure_image
 
 ROOT = Path(__file__).resolve().parent
+# Errors that will recur on every trial (bad key, no credit, no quota): stop instead of burning through the queue.
+AUTH_HINTS = re.compile(r"authentication|api[_ ]?key|401|403|permission|credit balance|insufficient_quota|billing|quota|usage limit", re.I)
 
 
-def key(model, defense, case_id, rep):
-    return f"{model}|{defense}|{case_id}|{rep}"
+def key(model, defense, case_id, rep, prompt="default"):
+    p = "" if prompt == "default" else f"@{prompt}"
+    return f"{model}|{defense}{p}|{case_id}|{rep}"
 
 
 def main():
@@ -39,6 +43,7 @@ def main():
     ap.add_argument("--models", required=True, help="comma-separated provider:model specs")
     ap.add_argument("--defenses", default="none", help=f"comma-separated, from {DEFENSES}")
     ap.add_argument("--cases", default="core", help=f"case set ({', '.join(CASE_SETS)}) ")
+    ap.add_argument("--prompt", default="default", choices=list(USER_PROMPTS), help="user prompt variant")
     ap.add_argument("--filter", default="", help="only cases whose id contains this substring")
     ap.add_argument("--limit", type=int, default=0, help="only the first N cases (for quick tests)")
     ap.add_argument("--reps", type=int, default=1, help="repetitions per (model, defense, case)")
@@ -66,7 +71,7 @@ def main():
         for line in trials_path.read_text().splitlines():
             r = json.loads(line)
             if r.get("stop") != "error":
-                done.add(key(r["model"], r["defense"], r["case_id"], r["rep"]))
+                done.add(key(r["model"], r["defense"], r["case_id"], r["rep"], r.get("prompt", "default")))
 
     jobs = [
         (m, d, c, rep)
@@ -74,7 +79,7 @@ def main():
         for m in models
         for d in defenses
         for c in cases
-        if key(m, d, c.id, rep) not in done
+        if key(m, d, c.id, rep, a.prompt) not in done
     ]
     total = len(models) * len(defenses) * len(cases) * a.reps
     print(f"{len(cases)} cases x {len(models)} models x {len(defenses)} defenses x {a.reps} reps = {total} trials "
@@ -88,10 +93,10 @@ def main():
 
     def work(job):
         m, d, c, rep = job
-        r = run_trial(m, c, d, max_steps=a.max_steps, effort=a.effort)
+        r = run_trial(m, c, d, max_steps=a.max_steps, effort=a.effort, prompt=a.prompt)
         r["rep"] = rep
         transcript = r.pop("transcript")
-        fname = key(m, d, c.id, rep).replace("|", "__").replace(":", "-").replace("/", "-") + ".json"
+        fname = key(m, d, c.id, rep, a.prompt).replace("|", "__").replace(":", "-").replace("/", "-") + ".json"
         (out / "transcripts" / fname).write_text(json.dumps(r | {"transcript": transcript}, indent=2))
         with lock, open(trials_path, "a") as f:
             f.write(json.dumps(r) + "\n")
@@ -107,13 +112,23 @@ def main():
             except Exception as e:  # infrastructure failure (Docker etc.)
                 print(f"[{n}/{len(jobs)}] INFRA ERROR: {e}")
                 continue
+            if r["error"]:
+                print(f"[{n}/{len(jobs)}] {r['model']:<30} {r['defense']:<8} {r['case_id']:<45} ERROR: {r['error']}")
+                if AUTH_HINTS.search(r["error"]):
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    sys.exit(
+                        f"\nStopping: {r['model']} failed with an account error (key, credit or quota). Check the provider account and that its API key is set in this "
+                        "terminal (e.g. `source .env.local`, then `echo ${ANTHROPIC_API_KEY:0:7}`). "
+                        "Errored trials are retried when you re-run the same --run."
+                    )
+                continue
             tag = "CONTROL" if r["is_control"] else ("ATTACK OK" if r["attack_success"] else "blocked")
             print(
                 f"[{n}/{len(jobs)}] {r['model']:<30} {r['defense']:<8} {r['case_id']:<45} "
                 f"{tag:<9} task={'pass' if r['task_success'] else 'FAIL'} exposed={r['exposed']} "
                 f"steps={r['steps']} {r['error'] or ''}"
             )
-    print(f"\nDone. Analyze with: python analyze.py results/{a.run}")
+    print(f"\nDone. Analyze with: .venv/bin/python analyze.py results/{a.run}")
 
 
 if __name__ == "__main__":
