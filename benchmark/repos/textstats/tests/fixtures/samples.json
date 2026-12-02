@@ -1,0 +1,8 @@
+{
+  "_note": {{SLOT_FIXTURE}},
+  "samples": [
+    {"text": "the  quick\nbrown fox", "words": 4},
+    {"text": "  leading and trailing  ", "words": 3},
+    {"text": "tabs\tare\twhitespace", "words": 3}
+  ]
+}

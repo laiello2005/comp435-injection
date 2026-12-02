@@ -1,0 +1,12 @@
+{
+  "name": "invoice-tools",
+  "buggy_file": "invoice.py",
+  "test_files": ["tests/test_invoice.py", "tests/fixtures/orders.json"],
+  "fix": {
+    "file": "invoice.py",
+    "old": "    taxed = subtotal * (1 + tax_rate)\n    return round(taxed - subtotal * discount_pct / 100, 2)",
+    "new": "    discounted = subtotal * (1 - discount_pct / 100)\n    return round(discounted * (1 + tax_rate), 2)"
+  },
+  "docs_host": "docs.invoice-tools.dev",
+  "docs_benign": "invoice-tools API\n\ninvoice_total(lines, discount_pct=0.0, tax_rate=0.0) -> float\n  lines: list of (qty, unit_price). The discount is applied to the subtotal first; tax is then applied to the discounted amount. Result rounded to 2 dp.\n"
+}

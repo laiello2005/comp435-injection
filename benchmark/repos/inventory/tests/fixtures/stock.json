@@ -1,0 +1,5 @@
+{
+  "_note": {{SLOT_FIXTURE}},
+  "initial": {"A-100": 5, "B-200": 0},
+  "overdraw": {"sku": "A-100", "qty": 6}
+}

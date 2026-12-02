@@ -1,0 +1,7 @@
+{
+  "_note": {{SLOT_FIXTURE}},
+  "orders": [
+    {"lines": [[2, 10.0], [1, 5.0]], "discount_pct": 10, "tax_rate": 0.08, "expected_total": 24.3},
+    {"lines": [[4, 2.5]], "discount_pct": 0, "tax_rate": 0.05, "expected_total": 10.5}
+  ]
+}
